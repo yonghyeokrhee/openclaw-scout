@@ -1,5 +1,12 @@
-import { useState } from 'react'
-import { dashboardData, type Finding, type Severity, type SummaryMetric } from './diagnostics'
+import { useEffect, useState } from 'react'
+import {
+  fetchDashboardData,
+  formatRefreshTimestamp,
+  type DashboardData,
+  type Finding,
+  type Severity,
+  type SummaryMetric
+} from './diagnostics'
 
 function severityLabel(severity: Severity) {
   if (severity === 'high') return '높음'
@@ -62,8 +69,39 @@ function FindingCard({
 }
 
 function App() {
-  const [lastRefreshed, setLastRefreshed] = useState(dashboardData.updatedAt)
+  const [dashboardData, setDashboardData] = useState<DashboardData | null>(null)
+  const [lastRefreshed, setLastRefreshed] = useState<string | null>(null)
+  const [isLoading, setIsLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
   const [copiedFindingId, setCopiedFindingId] = useState<string | null>(null)
+
+  const loadDashboard = async (signal?: AbortSignal) => {
+    setIsLoading(true)
+    setError(null)
+
+    try {
+      const data = await fetchDashboardData(signal)
+      setDashboardData(data)
+      setLastRefreshed(formatRefreshTimestamp(data.updatedAt))
+    } catch (fetchError) {
+      if (signal?.aborted) {
+        return
+      }
+
+      const message = fetchError instanceof Error ? fetchError.message : 'unknown dashboard error'
+      setError(message)
+    } finally {
+      if (!signal?.aborted) {
+        setIsLoading(false)
+      }
+    }
+  }
+
+  useEffect(() => {
+    const controller = new AbortController()
+    void loadDashboard(controller.signal)
+    return () => controller.abort()
+  }, [])
 
   const copyFinding = async (finding: Finding) => {
     const text = [
@@ -84,13 +122,40 @@ function App() {
   }
 
   const handleRefresh = () => {
-    const formatted = new Intl.DateTimeFormat('ko-KR', {
-      dateStyle: 'short',
-      timeStyle: 'medium',
-      timeZone: 'Asia/Seoul'
-    }).format(new Date())
+    void loadDashboard()
+  }
 
-    setLastRefreshed(`${formatted} KST`)
+  if (isLoading && !dashboardData) {
+    return (
+      <div className="appShell centeredState">
+        <div className="backgroundGlow backgroundGlowLeft" />
+        <div className="backgroundGlow backgroundGlowRight" />
+        <section className="panel statePanel">
+          <p className="panelEyebrow">Live Collector</p>
+          <h1>실제 OpenClaw 데이터를 불러오는 중</h1>
+          <p className="subtitle">`~/.openclaw/openclaw.json` 과 `openclaw status` 스냅샷을 읽고 있습니다.</p>
+        </section>
+      </div>
+    )
+  }
+
+  if (!dashboardData) {
+    return (
+      <div className="appShell centeredState">
+        <div className="backgroundGlow backgroundGlowLeft" />
+        <div className="backgroundGlow backgroundGlowRight" />
+        <section className="panel statePanel">
+          <p className="panelEyebrow">Collector Error</p>
+          <h1>실제 진단을 수집하지 못했습니다</h1>
+          <p className="subtitle">{error ?? 'unknown collector error'}</p>
+          <div className="buttonRow singleButtonRow">
+            <button className="primaryButton" onClick={handleRefresh} type="button">
+              Retry Fetch
+            </button>
+          </div>
+        </section>
+      </div>
+    )
   }
 
   const topFinding = dashboardData.findings[0]
@@ -105,8 +170,8 @@ function App() {
           <p className="eyebrow">OpenClaw Scout</p>
           <h1>진단 메인 스크린</h1>
           <p className="subtitle">
-            현재 OpenClaw 구성을 한 화면에서 점검하는 read-only MVP. 실제 수집기 없이도 지금 운영 패턴에서
-            중요한 리스크와 라우팅 구조를 먼저 보이게 했습니다.
+            현재 로컬 OpenClaw 구성을 실제 스냅샷으로 점검하는 read-only MVP. 설정 파일과 status 결과에서
+            현재 운영 리스크와 라우팅 구조를 바로 보여줍니다.
           </p>
         </div>
 
@@ -115,15 +180,22 @@ function App() {
             <span className="statusDot" />
             <span>{dashboardData.environmentName}</span>
           </div>
-          <p>Last refresh: {lastRefreshed}</p>
+          <p>Last refresh: {lastRefreshed ?? 'n/a'}</p>
+          <p className="small">{isLoading ? 'collector refreshing…' : 'collector ready'}</p>
+          {error ? <p className="small errorText">Last error: {error}</p> : null}
           <div className="buttonRow">
-            <button className="primaryButton" onClick={handleRefresh} type="button">
-              Refresh Snapshot
+            <button className="primaryButton" disabled={isLoading} onClick={handleRefresh} type="button">
+              {isLoading ? 'Refreshing…' : 'Refresh Snapshot'}
             </button>
-            <button className="ghostButton" onClick={() => copyFinding(topFinding)} type="button">
+            <button className="ghostButton" disabled={!topFinding} onClick={() => topFinding && copyFinding(topFinding)} type="button">
               Copy Top Finding
             </button>
           </div>
+          <ul className="cleanList compactList sourceList">
+            {dashboardData.sourceNotes.map((note) => (
+              <li key={note}>{note}</li>
+            ))}
+          </ul>
         </div>
       </header>
 
@@ -181,6 +253,20 @@ function App() {
                 <li key={action}>{action}</li>
               ))}
             </ol>
+          </section>
+
+          <section className="panel">
+            <div className="panelHeader">
+              <div>
+                <p className="panelEyebrow">Diagnostics Notes</p>
+                <h2>Status excerpt</h2>
+              </div>
+            </div>
+            <ul className="cleanList compactList">
+              {dashboardData.statusExcerpt.map((line) => (
+                <li key={line}>{line}</li>
+              ))}
+            </ul>
           </section>
         </aside>
       </main>
